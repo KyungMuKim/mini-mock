@@ -84,8 +84,12 @@ const GRADES = [{g:1,name:"고1"},{g:2,name:"고2"},{g:3,name:"고3"}];
 let GRADE = Number(localStorage.getItem("mock_grade")) || 1;
 const gname = g => ({2:"고2",3:"고3"}[Number(g)] || "고1");
 function setGrade(g){ GRADE = Number(g); try{ localStorage.setItem("mock_grade", GRADE); }catch(e){} }
-function gradeTabs(cur, fn){
-  return `<div class="row" style="gap:6px;margin-bottom:8px">` + GRADES.map(x=>
+/* ===== 학년 복수 응시 반 (2026-12-15, Dean): 중2 Har·Stan(8Har·8Stan)은 고1·고2 둘 다 응시 — 로그인하면 기본 고2, 탭으로 고1 남은 회차도 응시.
+   students.grade(=1)는 그대로 두고 class_day로만 판정. 그 외 학생은 기존처럼 students.grade 한 학년에 고정 ===== */
+const DUAL_GRADE = { "8Har": { grades:[1,2], def:2 }, "8Stan": { grades:[1,2], def:2 } };
+const dualOf = s => (s && DUAL_GRADE[s.class_day]) || null;
+function gradeTabs(cur, fn, only){
+  return `<div class="row" style="gap:6px;margin-bottom:8px">` + GRADES.filter(x=>!only || only.includes(x.g)).map(x=>
     `<button class="${x.g===cur?"btn-primary":"btn-ghost"} btn-sm" onclick="${fn}(${x.g})">${x.name}</button>`).join("") + `</div>`;
 }
 /* ---- 과목 축 (영어 / 국어 비문학) ---- */
@@ -243,6 +247,7 @@ window.pinGo = async function(student, resume){
     if(inp){ inp.value=""; inp.focus(); }
     return alert("비밀번호가 달라요. 본인 이름이 맞는지, 비밀번호를 다시 확인하세요.");
   }
+  { const _dg = dualOf(student); if(_dg) setGrade(_dg.def); }   // 복수 학년 반: 로그인 직후 기본 학년(고2)
   resume ? resumeDraft(student) : examList(student);
 };
 
@@ -259,8 +264,10 @@ window.resumeDraft = async function(student){
 
 /* ================= 학생: 회차 선택 ================= */
 window.examList = async function(student, grade, subj){
-  const lockG = Number(student.grade) || 0;
-  if(lockG) setGrade(lockG); else if(grade) setGrade(grade);
+  const dual = dualOf(student);
+  const lockG = dual ? 0 : (Number(student.grade) || 0);
+  if(dual){ if(grade && dual.grades.includes(Number(grade))) setGrade(grade); else if(!dual.grades.includes(GRADE)) setGrade(dual.def); }
+  else if(lockG) setGrade(lockG); else if(grade) setGrade(grade);
   if(subj) setSubj(subj);
   window.__stu = student;
   app.innerHTML = `<div class="card"><h2>${esc(student.name)}</h2><div class="sub">회차 불러오는 중...</div></div>`;
@@ -275,9 +282,9 @@ window.examList = async function(student, grade, subj){
   app.innerHTML = `
    <div class="card">
      <h2>${esc(student.name)}</h2>
-     <div class="sub">과목을 고르고, 응시할 회차를 선택하세요 · ${gname(GRADE)} ${sname(SUBJ)} 완료 ${Object.keys(done).length}/${exams.length}</div>
+     <div class="sub">과목을 고르고, 응시할 회차를 선택하세요 · ${gname(GRADE)} ${sname(SUBJ)} 완료 ${exams.filter(e=>e.id in done).length}/${exams.length}</div>
      ${subjTabs(SUBJ, "examListS")}
-     ${lockG ? `<div class="pill">${gname(GRADE)} 과정</div>` : gradeTabs(GRADE, "examListG")}
+     ${lockG ? `<div class="pill">${gname(GRADE)} 과정</div>` : gradeTabs(GRADE, "examListG", dual ? dual.grades : null)}
      ${warn}
      ${exams.length ? exams.map(e=>{
         const d = done[e.id];
