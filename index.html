@@ -88,6 +88,12 @@ function setGrade(g){ GRADE = Number(g); try{ localStorage.setItem("mock_grade",
    students.grade(=1)는 그대로 두고 class_day로만 판정. 그 외 학생은 기존처럼 students.grade 한 학년에 고정 ===== */
 const DUAL_GRADE = { "8Har": { grades:[1,2], def:2 }, "8Stan": { grades:[1,2], def:2 } };
 const dualOf = s => (s && DUAL_GRADE[s.class_day]) || null;
+/* 반 이름표(2026-12-15): 선생님 화면의 반별 통계·학생 목록·리포트에 사용. 여기 없는 class_day(개인·월금·면접 등)는 반 구분 없이 기존처럼 처리 */
+const CLASS_NAMES = { "7Har":"중1 Har", "7Stan":"중1 Stan", "8Har":"중2 Har", "8Stan":"중2 Stan" };
+const clsName = d => CLASS_NAMES[d] || "";
+/* 반 평균을 "같은 반끼리"만 내는 학년: 중2 Har·Stan은 분반(2026-12-15) 뒤에 시작한 고2만. 고1 기록은 분반 전 한 반(구 중1 Stan)으로 본 것이라 기존처럼 전체 평균 */
+const SPLIT_GRADES = { "8Har":[2], "8Stan":[2] };
+const splitCls = (s, g) => (s && (SPLIT_GRADES[s.class_day]||[]).includes(Number(g))) ? s.class_day : null;
 function gradeTabs(cur, fn, only){
   return `<div class="row" style="gap:6px;margin-bottom:8px">` + GRADES.filter(x=>!only || only.includes(x.g)).map(x=>
     `<button class="${x.g===cur?"btn-primary":"btn-ghost"} btn-sm" onclick="${fn}(${x.g})">${x.name}</button>`).join("") + `</div>`;
@@ -481,10 +487,10 @@ const isExcluded = name => CONFIG.EXCLUDE_NAMES.includes((name||"").trim());
 window.dashLive = async function(){
   T.tab="live";
   const { data, error } = await sb.from("mock_attempts")
-    .select("*, students(name), mock_exams(ord,label,grade,subject)").order("taken_at",{ascending:false}).limit(30);
+    .select("*, students(name,class_day), mock_exams(ord,label,grade,subject)").order("taken_at",{ascending:false}).limit(30);
   if(error) err(error);
   const rows = (data||[]).map(a=>`<tr>
-    <td>${fmtDate(a.taken_at)}</td><td><b>${esc(a.students?.name)}</b></td>
+    <td>${fmtDate(a.taken_at)}</td><td><b>${esc(a.students?.name)}</b>${clsName(a.students?.class_day)?` <span class="small">${clsName(a.students.class_day)}</span>`:""}</td>
     <td>${gname(a.mock_exams?.grade)} ${sname(a.mock_exams?.subject)} ${a.mock_exams?.ord}회 ${esc(a.mock_exams?.label||"")}</td>
     <td><b>${a.score}</b>/${a.total}</td><td>${a.duration_sec?Math.round(a.duration_sec/60)+"분":""}</td></tr>`).join("");
   dashShell(`<h2><span class="live"></span>최근 응시</h2>
@@ -494,6 +500,7 @@ window.dashLive = async function(){
 /* ---- 탭2: 회차 통계 (해설강의 준비용) ---- */
 window.dashExamG = function(g){ setGrade(g); T.examId=null; dashExam(); };
 window.dashExamS = function(s){ setSubj(s); T.examId=null; dashExam(); };
+window.dashExamC = function(c){ T.examClass = c || ""; dashExam(); };   // 반 필터(2026-12-15): "" = 전체
 window.dashExam = async function(examId){
   T.tab="exam";
   const exams = await getExams();
@@ -503,12 +510,22 @@ window.dashExam = async function(examId){
   const exam = exams.find(e=>e.id===examId);
   if(!exam){ dashShell(`<h2>회차 통계</h2>${subjTabs(SUBJ,"dashExamS")}${gradeTabs(GRADE,"dashExamG")}<div class="pill">회차 없음</div>`); return; }
   const EQ = qlistOf(exam);
-  const { data: atts, error } = await sb.from("mock_attempts").select("id, student_id, score, total, taken_at, students(name)").eq("exam_id", examId).order("taken_at");
+  const { data: atts, error } = await sb.from("mock_attempts").select("id, student_id, score, total, taken_at, students(name,class_day)").eq("exam_id", examId).order("taken_at");
   if(error) err(error);
   // 학생별 첫 응시만
   const firstBy = {};
   (atts||[]).filter(a=>!isExcluded(a.students?.name)).forEach(a=>{ if(!(a.student_id in firstBy)) firstBy[a.student_id]=a; });
-  const first = Object.values(firstBy);
+  const firstAllCls = Object.values(firstBy);
+  /* 반별 통계(2026-12-15): 응시자 중 이름표가 있는 반(CLASS_NAMES)만 필터 칩으로. 선택한 반 응시자가 없으면 전체로 */
+  const clsOf = a => a.students?.class_day;
+  const clsList = Object.keys(CLASS_NAMES).filter(c => firstAllCls.some(a=>clsOf(a)===c));
+  const curCls = clsList.includes(T.examClass) ? T.examClass : "";
+  const first = curCls ? firstAllCls.filter(a=>clsOf(a)===curCls) : firstAllCls;
+  const avgOf = arr => arr.length ? (arr.reduce((s,a)=>s+a.score,0)/arr.length).toFixed(1) : "-";
+  const clsChips = clsList.length ? `<div class="row" style="gap:6px;margin-bottom:8px">` +
+    [["","전체"]].concat(clsList.map(c=>[c,clsName(c)])).map(([c,n])=>`<button class="${c===curCls?"btn-primary":"btn-ghost"} btn-sm" onclick="dashExamC('${c}')">${n}</button>`).join("") + `</div>` : "";
+  const clsLine = (!curCls && clsList.length) ? `<div class="small" style="margin:4px 2px 8px">반별 평균 — ` +
+    clsList.map(c=>{ const arr=firstAllCls.filter(a=>clsOf(a)===c); return `${clsName(c)} <b>${avgOf(arr)}</b> (${arr.length}명)`; }).join(" · ") + `</div>` : "";
   const attIds = first.map(a=>a.id);
   let itemStats = "";
   if(attIds.length){
@@ -525,11 +542,13 @@ window.dashExam = async function(examId){
           <td class="${r>=50?"no":""}">${r}% (${b.wrong}/${b.n})</td>
           <td class="small">${[1,2,3,4,5].map(c=>`${CN[c]}${b.dist[c]}`).join(" ")}</td></tr>`; }).join("")}</table>`;
   }
-  const avg = first.length ? (first.reduce((s,a)=>s+a.score,0)/first.length).toFixed(1) : "-";
+  const avg = avgOf(first);
   dashShell(`<h2>회차 통계</h2>${subjTabs(SUBJ,"dashExamS")}${gradeTabs(GRADE,"dashExamG")}<div class="row" style="margin-bottom:8px">${sel}</div>
-    <div class="statbox">응시 <b>${first.length}명</b> · 평균 <b>${avg}</b>/${EQ.length}</div>
-    <table><tr><th>학생</th><th>점수</th><th>응시 시각</th></tr>
-    ${first.sort((a,b)=>b.score-a.score).map(a=>`<tr><td>${esc(a.students?.name)}</td><td><b>${a.score}</b>/${a.total}</td><td>${fmtDate(a.taken_at)}</td></tr>`).join("") || "<tr><td colspan=3>응시 없음</td></tr>"}</table>
+    ${clsChips}
+    <div class="statbox">${curCls?`<b>${clsName(curCls)}</b> · `:""}응시 <b>${first.length}명</b> · 평균 <b>${avg}</b>/${EQ.length}</div>
+    ${clsLine}
+    <table><tr><th>학생</th><th>반</th><th>점수</th><th>응시 시각</th></tr>
+    ${first.sort((a,b)=>b.score-a.score).map(a=>`<tr><td>${esc(a.students?.name)}</td><td class="small">${clsName(clsOf(a))}</td><td><b>${a.score}</b>/${a.total}</td><td>${fmtDate(a.taken_at)}</td></tr>`).join("") || "<tr><td colspan=4>응시 없음</td></tr>"}</table>
     ${itemStats}`);
 };
 
@@ -538,11 +557,14 @@ window.dashStudents = async function(){
   T.tab="students";
   const { data: students, error } = await sb.from("students").select("*").eq("active",true).order("name");
   if(error) err(error);
+  /* 묶음(2026-12-15): 이름표가 있는 반은 반별로(응시 학년 표시), 나머지는 기존처럼 학년별 */
+  const grpOf = s => { const d = dualOf(s), c = clsName(s.class_day);
+    return c ? c + " · " + (d ? d.grades.map(gname).join("·") : gname(Number(s.grade||1))) : gname(Number(s.grade||1)); };
   const byG = {};
-  students.forEach(s=>{ const g=Number(s.grade||1); (byG[g]=byG[g]||[]).push(s); });
+  students.forEach(s=>{ const g=grpOf(s); (byG[g]=byG[g]||[]).push(s); });
   dashShell(`<h2>학생별 현황 · 오답 풀</h2>
     ${Object.keys(byG).sort().map(g=>`<div style="margin-bottom:10px">
-       <div class="small" style="margin:6px 2px">${gname(Number(g))} (${byG[g].length}명)</div>
+       <div class="small" style="margin:6px 2px">${g} (${byG[g].length}명)</div>
        ${byG[g].map(s=>`<button class="student-btn" onclick='dashStudentDetail(${JSON.stringify(s)})'>${esc(s.name)}</button>`).join("")}
      </div>`).join("")}`);
 };
@@ -572,8 +594,13 @@ window.dashStudentDetail = async function(student){
       <td>${it.answer?CN[it.answer]:"무응답"} → <span class="ok">${e?CN[Number(e.answers[it.question_no])]:""}</span></td>
       <td><button class="btn-ghost btn-sm" onclick='showQ("${e?dstr(e):""}",${it.question_no},${e?e.grade:1},"${e?e.subject:"eng"}",${e?e.ord:0})'>보기</button></td></tr>`; }).join("");
   const totalQ = (atts||[]).reduce((s,a)=>s+(a.total||0),0);
-  dashShell(`<h2>${esc(student.name)}</h2>
+  /* 학년·과목별 요약(2026-12-15): 고1→고2처럼 두 라인 이상 응시한 학생은 라인별로 따로 */
+  const byLine = {};
+  (atts||[]).forEach(a=>{ const e=byId[a.exam_id]; if(!e) return; const k=gname(e.grade)+" "+sname(e.subject); const b=byLine[k]=byLine[k]||{n:0,sc:0,tot:0}; b.n++; b.sc+=a.score; b.tot+=(a.total||0); });
+  const lineBox = Object.keys(byLine).length>1 ? `<div class="small" style="margin:4px 2px 8px">` + Object.entries(byLine).map(([k,b])=>`${k} <b>${b.n}회</b> · 정답률 ${b.tot?Math.round(b.sc/b.tot*100):"-"}%`).join(" &nbsp;|&nbsp; ") + `</div>` : "";
+  dashShell(`<h2>${esc(student.name)}${clsName(student.class_day)?` <span class="small">${clsName(student.class_day)}</span>`:""}</h2>
     <div class="statbox">응시 <b>${(atts||[]).length}회</b> · 정답률 <b>${totalQ?Math.round((atts.reduce((s,a)=>s+a.score,0)/totalQ)*100):"-"}%</b> · 누적 오답 <b>${wrongs.length}</b>문항</div>
+    ${lineBox}
     <h2>회차별 점수</h2>
     <table><tr><th>회차</th><th>점수</th><th>시각</th></tr>
     ${(atts||[]).map(a=>{const e=byId[a.exam_id]; return `<tr><td>${e?gname(e.grade)+" "+sname(e.subject)+" "+e.ord+"회 · "+esc(e.label):""}</td><td><b>${a.score}</b>/${a.total}</td><td>${fmtDate(a.taken_at)}</td></tr>`;}).join("")||"<tr><td colspan=3>응시 없음</td></tr>"}</table>
@@ -605,7 +632,7 @@ window.dashReport = async function(studentId){
   const { data: students, error } = await sb.from("students").select("*").eq("active",true).order("name");
   if(error) err(error);
   /* 학생은 자기 학년 탭에서만 보이게 — 고1 리포트에 고3 학생이 뜨는 혼선 방지 */
-  const inThisGrade = s => Number(s.grade || 1) === Number(GRADE);
+  const inThisGrade = s => { const d = dualOf(s); return d ? d.grades.includes(Number(GRADE)) : Number(s.grade || 1) === Number(GRADE); };  // 복수 학년 반(중2 Har·Stan)은 고1·고2 탭 양쪽에
   const sel = `<select onchange="dashReport(this.value)"><option value="">학생 선택...</option>
     ${students.filter(s=>!isExcluded(s.name) && inThisGrade(s)).map(s=>`<option value="${s.id}" ${s.id===studentId?"selected":""}>${esc(s.name)}</option>`).join("")}</select>`;
   if(!studentId){ dashShell(`<h2>학부모 리포트</h2>${subjTabs(SUBJ,"dashReportS")}${gradeTabs(GRADE,"dashReportG")}<div class="row">${sel}</div>`); return; }
@@ -619,9 +646,10 @@ window.dashReport = async function(studentId){
   let items = [];
   if(attIds.length){ const { data } = await sb.from("mock_attempt_items").select("*").in("attempt_id", attIds); items = data||[]; }
   // 반 평균 (전 학생 첫 응시 기준)
-  const { data: allAtts } = await sb.from("mock_attempts").select("student_id, exam_id, score, taken_at, students(name)").order("taken_at");
+  const { data: allAtts } = await sb.from("mock_attempts").select("student_id, exam_id, score, taken_at, students(name,class_day)").order("taken_at");
   const firstAll = {};
-  (allAtts||[]).filter(a=>!isExcluded(a.students?.name) && inGrade(a.exam_id)).forEach(a=>{ const k=a.student_id+"_"+a.exam_id; if(!(k in firstAll)) firstAll[k]=a.score; });
+  const peerCls = splitCls(student, GRADE);   // 분반 뒤 학년(고2)은 같은 반끼리만 평균
+  (allAtts||[]).filter(a=>!isExcluded(a.students?.name) && inGrade(a.exam_id) && (!peerCls || a.students?.class_day===peerCls)).forEach(a=>{ const k=a.student_id+"_"+a.exam_id; if(!(k in firstAll)) firstAll[k]=a.score; });
   const classAvg = Object.values(firstAll).length ? (Object.values(firstAll).reduce((s,v)=>s+v,0)/Object.values(firstAll).length).toFixed(1) : "-";
   const byType = {};
   items.forEach(it=>{ const t=byType[it.qtype]=byType[it.qtype]||{n:0,ok:0}; t.n++; if(it.correct) t.ok++; });
@@ -632,13 +660,24 @@ window.dashReport = async function(studentId){
   const today = new Date();
   const NQ = exams.length ? qlistOf(exams[0]).length : (SUBJ==="kor"?17:15);
   const weakLabel = SUBJ==="kor" ? "보완이 필요한 제재" : "보완이 필요한 유형";
+  /* 고1→고2 연결(2026-12-15): 복수 학년 반 학생은 다른 학년 과정 기록을 한 줄로 함께 */
+  let otherLines = "";
+  { const d = dualOf(student);
+    for(const g of (d ? d.grades.filter(x=>x!==Number(GRADE)) : [])){
+      const ex = await getExams(g, SUBJ); const ids = new Set(ex.map(e=>e.id));
+      const firstO = {}; (attsAll||[]).filter(a=>ids.has(a.exam_id)).forEach(a=>{ if(!(a.exam_id in firstO)) firstO[a.exam_id]=a; });
+      const arr = Object.values(firstO);
+      if(arr.length){ const nq = qlistOf(ex[0]).length;
+        otherLines += `\n■ ${gname(g)} 과정 기록: 총 ${arr.length}회 응시 · 평균 ${(arr.reduce((s,a)=>s+a.score,0)/arr.length).toFixed(1)}/${nq}`; } } }
+  const clsTag = clsName(student.class_day) ? " · " + clsName(student.class_day) : "";
+  const avgLabel = peerCls ? `${clsName(peerCls)} 반 평균` : "반 평균";
   const txt =
-`[${sname(SUBJ)} 미니모의고사 리포트] ${student.name} (${gname(GRADE)}${SUBJ==="kor"?" · 비문학+문학":""})
+`[${sname(SUBJ)} 미니모의고사 리포트] ${student.name} (${gname(GRADE)}${clsTag}${SUBJ==="kor"?" · 비문학+문학":""})
 (${today.getFullYear()}.${today.getMonth()+1}.${today.getDate()} 기준)
 
-■ 응시 현황: 총 ${(atts||[]).length}회 응시
+■ 응시 현황: 총 ${(atts||[]).length}회 응시${otherLines}
 ■ 최근 성적: ${recent.map(a=>{const e=byId[a.exam_id]; return `${e?e.ord+"회":""} ${a.score}/${a.total||NQ}`;}).join(", ")||"응시 없음"}
-■ 평균: ${myAvg}/${NQ} (반 평균 ${classAvg}/${NQ})
+■ 평균: ${myAvg}/${NQ} (${avgLabel} ${classAvg}/${NQ})
 ■ ${weakLabel}: ${weak.map(([t,v])=>`${t}(정답률 ${Math.round(v.ok/v.n*100)}%)`).join(", ")||"데이터 부족"}
 ■ 누적 오답: ${wrongs}문항 → 오답 문항은 해설강의와 복습 세트로 관리하고 있습니다.
 
